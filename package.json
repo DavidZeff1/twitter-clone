@@ -1,28 +1,33 @@
 {
   "name": "twitter-clone",
-  "version": "1.0.0",
   "private": true,
-  "packageManager": "pnpm@9.1.0",
   "scripts": {
     "dev": "turbo run dev",
+    "dev:api": "pnpm --filter @twitter/api dev",
+    "dev:fanout": "pnpm --filter @twitter/fanout-worker dev",
+    "dev:notifications": "pnpm --filter @twitter/notification-worker dev",
+    "dev:workers": "concurrently \"pnpm dev:fanout\" \"pnpm dev:notifications\"",
+    "dev:all": "concurrently \"pnpm dev:api\" \"pnpm dev:fanout\" \"pnpm dev:notifications\"",
     "build": "turbo run build",
-    "start": "turbo run start",
+    "build:packages": "turbo run build --filter=@twitter/shared-*",
     "lint": "turbo run lint",
-    "test": "turbo run test",
     "clean": "turbo run clean && rm -rf node_modules",
-    "db:migrate": "pnpm --filter @twitter/api run db:migrate",
-    "db:seed": "pnpm --filter @twitter/api run db:seed",
-    "docker:up": "docker compose -f docker/docker-compose.yml up -d",
-    "docker:down": "docker compose -f docker/docker-compose.yml down",
-    "docker:logs": "docker compose -f docker/docker-compose.yml logs -f"
+    "docker:up": "cd docker && docker compose up -d",
+    "docker:down": "cd docker && docker compose down",
+    "docker:reset": "cd docker && docker compose down -v && docker compose up -d",
+    "docker:logs": "cd docker && docker compose logs -f",
+    "db:seed": "cd docker && docker exec -i twitter-postgres psql -U twitter -d twitter_db < services/postgres/init.sql",
+    "test:api": "curl -s http://localhost:3001/health | jq",
+    "status": "node scripts/status.js"
   },
   "devDependencies": {
-    "@types/node": "^20.11.0",
-    "turbo": "^2.0.0",
+    "@twitter/eslint-config": "workspace:*",
+    "concurrently": "^8.2.2",
+    "turbo": "^1.11.3",
     "typescript": "^5.3.3"
   },
+  "packageManager": "pnpm@8.14.0",
   "engines": {
-    "node": ">=20.0.0",
-    "pnpm": ">=9.0.0"
+    "node": ">=18"
   }
 }

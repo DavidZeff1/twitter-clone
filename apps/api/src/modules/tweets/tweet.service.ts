@@ -16,6 +16,7 @@ import {
 import { decodeCursor, encodeCursor } from "@twitter/shared-utils";
 import { extractHashtags, extractMentions } from "@twitter/shared-utils";
 import { timelineCache } from "../timeline/timeline.cache";
+import { searchService } from "../search/search.service";
 
 export const tweetService = {
   async createTweet(
@@ -81,6 +82,17 @@ export const tweetService = {
     // Extract and process hashtags/mentions (could be async)
     const hashtags = extractHashtags(input.content);
     const mentions = extractMentions(input.content);
+
+    searchService
+      .indexTweet({
+        id: tweet.id,
+        userId: tweet.userId,
+        content: tweet.content,
+        authorUsername: author.username,
+        authorDisplayName: author.displayName,
+        createdAt: tweet.createdAt,
+      })
+      .catch((err) => console.error("[Tweet] Search indexing failed:", err));
 
     // TODO: Store hashtags and mentions, emit mention notifications
     // This could be handled by a separate worker
@@ -152,6 +164,7 @@ export const tweetService = {
 
   async deleteTweet(tweetId: string, userId: string): Promise<void> {
     // Get tweet to check ownership and get info for event
+
     const tweet = await tweetRepository.findById(tweetId);
     if (!tweet) {
       throw new NotFoundError("Tweet");
@@ -172,6 +185,12 @@ export const tweetService = {
 
     // Invalidate cache
     await tweetCache.invalidate(tweetId);
+
+    searchService
+      .deleteTweet(tweetId)
+      .catch((err) =>
+        console.error("[Tweet] Search index deletion failed:", err)
+      );
 
     // Emit Kafka event for fan-out cleanup
     if (author) {

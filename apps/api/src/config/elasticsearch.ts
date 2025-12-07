@@ -1,93 +1,142 @@
 import { config } from "./index";
 
-// Simple Elasticsearch client using fetch
-// For production, consider using @elastic/elasticsearch package
-
-const baseUrl = config.elasticsearch.url;
-
-interface SearchHit<T> {
-  _index: string;
-  _id: string;
-  _score: number;
-  _source: T;
+interface SearchOptions {
+  from?: number;
+  size?: number;
+  sort?: Array<Record<string, "asc" | "desc">>;
+  query?: object;
 }
 
-interface SearchResponse<T> {
-  hits: {
-    total: { value: number };
-    hits: SearchHit<T>[];
-  };
-}
+class ElasticsearchClient {
+  private baseUrl: string;
 
-export const elasticsearch = {
-  async index(
-    indexName: string,
-    id: string,
-    document: Record<string, unknown>
-  ): Promise<void> {
-    const response = await fetch(`${baseUrl}/${indexName}/_doc/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(document),
-    });
+  constructor(url: string) {
+    this.baseUrl = url;
+  }
 
-    if (!response.ok) {
-      throw new Error(`Failed to index document: ${response.statusText}`);
+  private async request<T>(
+    method: string,
+    path: string,
+    body?: object
+  ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
+
+    const options: RequestInit = {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+      },
+    };
+
+    if (body) {
+      options.body = JSON.stringify(body);
     }
-  },
+
+    const response = await fetch(url, options);
+
+    if (!response.ok && response.status !== 404) {
+      const error = await response.text();
+      throw new Error(`Elasticsearch error: ${response.status} - ${error}`);
+    }
+
+    if (response.status === 404) {
+      return { found: false } as T;
+    }
+
+    return response.json();
+  }
+
+  async health(): Promise<{ status: string }> {
+    return this.request<{ status: string }>("GET", "/_cluster/health");
+  }
+
+  async indexExists(index: string): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.baseUrl}/${index}`, {
+        method: "HEAD",
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async createIndex(index: string, body: object): Promise<void> {
+    await this.request("PUT", `/${index}`, body);
+  }
+
+  async deleteIndex(index: string): Promise<void> {
+    await this.request("DELETE", `/${index}`);
+  }
+
+  async index(index: string, id: string, document: object): Promise<void> {
+    await this.request("PUT", `/${index}/_doc/${id}`, document);
+  }
+
+  async update(index: string, id: string, updates: object): Promise<void> {
+    await this.request("POST", `/${index}/_update/${id}`, {
+      doc: updates,
+      doc_as_upsert: true,
+    });
+  }
+
+  async delete(index: string, id: string): Promise<void> {
+    try {
+      await this.request("DELETE", `/${index}/_doc/${id}`);
+    } catch {
+      // Ignore delete errors (document might not exist)
+    }
+  }
+
+  async get<T>(index: string, id: string): Promise<T | null> {
+    const response = await this.request<{ found: boolean; _source: T }>(
+      "GET",
+      `/${index}/_doc/${id}`
+    );
+    return response.found ? response._source : null;
+  }
 
   async search<T>(
-    indexName: string,
-    query: Record<string, unknown>
-  ): Promise<SearchHit<T>[]> {
-    const response = await fetch(`${baseUrl}/${indexName}/_search`, {
+    index: string,
+    query: object,
+    options: SearchOptions = {}
+  ): Promise<T> {
+    const body: Record<string, unknown> = { query };
+
+    if (options.from !== undefined) body.from = options.from;
+    if (options.size !== undefined) body.size = options.size;
+    if (options.sort) body.sort = options.sort;
+
+    return this.request<T>("POST", `/${index}/_search`, body);
+  }
+
+  async searchWithAggs<T>(
+    index: string,
+    query: object,
+    aggs: object,
+    options: SearchOptions = {}
+  ): Promise<T> {
+    const body: Record<string, unknown> = {
+      query: options.query || query,
+      aggs,
+    };
+
+    if (options.size !== undefined) body.size = options.size;
+
+    return this.request<T>("POST", `/${index}/_search`, body);
+  }
+
+  async bulk(operations: object[]): Promise<void> {
+    const body = operations.map((op) => JSON.stringify(op)).join("\n") + "\n";
+
+    await fetch(`${this.baseUrl}/_bulk`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(query),
+      headers: {
+        "Content-Type": "application/x-ndjson",
+      },
+      body,
     });
-
-    if (!response.ok) {
-      throw new Error(`Search failed: ${response.statusText}`);
-    }
-
-    const data = (await response.json()) as SearchResponse<T>;
-    return data.hits.hits;
-  },
-
-  async delete(indexName: string, id: string): Promise<void> {
-    const response = await fetch(`${baseUrl}/${indexName}/_doc/${id}`, {
-      method: "DELETE",
-    });
-
-    // 404 is ok - document might already be deleted
-    if (!response.ok && response.status !== 404) {
-      throw new Error(`Failed to delete document: ${response.statusText}`);
-    }
-  },
-
-  async createIndex(
-    indexName: string,
-    mappings: Record<string, unknown>
-  ): Promise<void> {
-    const response = await fetch(`${baseUrl}/${indexName}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mappings }),
-    });
-
-    // 400 might mean index already exists, which is fine
-    if (!response.ok && response.status !== 400) {
-      throw new Error(`Failed to create index: ${response.statusText}`);
-    }
-  },
-};
-
-// Health check
-export async function checkElasticsearchHealth(): Promise<boolean> {
-  try {
-    const response = await fetch(`${baseUrl}/_cluster/health`);
-    return response.ok;
-  } catch {
-    return false;
   }
 }
+
+export const esClient = new ElasticsearchClient(config.elasticsearch.url);
